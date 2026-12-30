@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite the paper below."
+title: "AlignDet: Adaptive Geometric Alignment for High-IoU Object Detection"
+abstract: "Reference implementation of the APAN neck and the CERHead cascade experts refinement head on top of MMDetection v3.3.0."
+authors:
+  - family-names: "Yang"
+    given-names: "Yihao"
+    affiliation: "Institute of Automation, Chinese Academy of Sciences; School of Artificial Intelligence, University of Chinese Academy of Sciences"
+  - family-names: "Li"
+    given-names: "Shuxiao"
+    affiliation: "Institute of Automation, Chinese Academy of Sciences; School of Artificial Intelligence, University of Chinese Academy of Sciences"
+type: software
+license: Apache-2.0
+repository-code: "https://github.com/YiHao-Young/aligndet"
+keywords:
+  - object detection
+  - high-precision localization
+  - feature pyramid
+  - mixture of experts

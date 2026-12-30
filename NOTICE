@@ -1,0 +1,25 @@
+AlignDet — minimal reference implementation
+Copyright 2026 Yihao Yang, Shuxiao Li
+
+This repository contains the implementation of the two components proposed in
+"AlignDet: Adaptive Geometric Alignment for High-IoU Object Detection"
+(The Visual Computer):
+
+  * mmdet/models/necks/pafpn_se.py        (new file)  APAN neck
+  * mmdet/models/roi_heads/bbox_heads/convfc_bbox_head.py (modified)
+                                                     CERHead
+  * mmdet/models/layers/se_layer.py       (modified) coordinate attention and
+                                                     the parallel / serial SE-CA
+                                                     combinations
+  * configs/aligndet/*.py                 (new files) training configurations
+  * tools/multi_iou_ap.py                 (new file)  multi-threshold AP report
+
+The code is distributed as a patch against the official MMDetection v3.3.0
+release, which is licensed under the Apache License 2.0 (see LICENSE).
+
+--------------------------------------------------------------------------------
+
+This product includes software developed at OpenMMLab
+(https://github.com/open-mmlab/mmdetection), licensed under the Apache
+License, Version 2.0. All modified upstream files keep their original
+copyright headers.

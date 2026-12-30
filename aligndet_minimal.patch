@@ -1,0 +1,1119 @@
+diff --git a/configs/aligndet/aligndet_r50_dcn_coco.py b/configs/aligndet/aligndet_r50_dcn_coco.py
+new file mode 100644
+index 0000000..3719407
+--- /dev/null
++++ b/configs/aligndet/aligndet_r50_dcn_coco.py
+@@ -0,0 +1,333 @@
++# AlignDet: Cascade R-CNN + APAN (SE) + CERHead (DCNv2 backbone), 1x COCO.
++#
++# This configuration is the one that produces the main COCO result reported in
++# the paper (43.6 AP / 63.3 AP50 / 48.1 AP75 / 59.2 APL at 12 epochs).
++#
++# Note: the neck attention in this main run is the SE variant. The parallel
++# SE-CA variant of APAN is enabled by switching `attention_type` in the neck,
++# see `apan_r50_coco_parallel.py` and README.md.
++_base_ = [
++    '../_base_/default_runtime.py',
++]
++
++data_root = 'data/coco/'
++
++model = dict(
++    type='CascadeRCNN',
++    data_preprocessor=dict(
++        type='DetDataPreprocessor',
++        mean=[123.675, 116.28, 103.53],
++        std=[58.395, 57.12, 57.375],
++        bgr_to_rgb=True,
++        pad_size_divisor=32),
++    backbone=dict(
++        type='ResNet',
++        depth=50,
++        num_stages=4,
++        out_indices=(0, 1, 2, 3),
++        frozen_stages=1,
++        norm_cfg=dict(type='BN', requires_grad=True),
++        norm_eval=True,
++        style='pytorch',
++        dcn=dict(type='DCNv2', deform_groups=1, fallback_on_stride=False),
++        stage_with_dcn=(False, True, True, True),
++        init_cfg=dict(type='Pretrained', checkpoint='torchvision://resnet50')),
++    neck=dict(
++        type='PAFPNWithChannelAttention',
++        in_channels=[256, 512, 1024, 2048],
++        out_channels=256,
++        num_outs=5,
++        start_level=0,
++        add_extra_convs='on_output',
++        relu_before_extra_convs=True,
++        norm_cfg=dict(type='BN', requires_grad=True),
++        attention_type='SELayer',
++        attention_ratio=16,
++        use_attention_after_topdown=True,
++        use_attention_after_bottomup=True),
++    rpn_head=dict(
++        type='RPNHead',
++        in_channels=256,
++        feat_channels=256,
++        anchor_generator=dict(
++            type='AnchorGenerator',
++            scales=[8],
++            ratios=[0.5, 1.0, 2.0],
++            strides=[4, 8, 16, 32, 64]),
++        bbox_coder=dict(
++            type='DeltaXYWHBBoxCoder',
++            target_means=[0.0, 0.0, 0.0, 0.0],
++            target_stds=[1.0, 1.0, 1.0, 1.0]),
++        loss_cls=dict(
++            type='CrossEntropyLoss', use_sigmoid=True, loss_weight=1.0),
++        loss_bbox=dict(type='SmoothL1Loss', beta=1.0 / 9.0, loss_weight=1.0)),
++    roi_head=dict(
++        type='CascadeRoIHead',
++        num_stages=3,
++        stage_loss_weights=[1, 0.5, 0.25],
++        bbox_roi_extractor=dict(
++            type='SingleRoIExtractor',
++            roi_layer=dict(type='RoIAlign', output_size=7, sampling_ratio=0),
++            out_channels=256,
++            featmap_strides=[4, 8, 16, 32]),
++        bbox_head=[
++            # stage 1 and 2: standard Cascade R-CNN heads
++            dict(
++                type='Shared2FCBBoxHead',
++                num_classes=80,
++                in_channels=256,
++                fc_out_channels=1024,
++                roi_feat_size=7,
++                loss_cls=dict(
++                    type='CrossEntropyLoss',
++                    use_sigmoid=False,
++                    loss_weight=1.0),
++                loss_bbox=dict(
++                    type='SmoothL1Loss', beta=1.0, loss_weight=1.0)),
++            dict(
++                type='Shared2FCBBoxHead',
++                num_classes=80,
++                in_channels=256,
++                fc_out_channels=1024,
++                roi_feat_size=7,
++                loss_cls=dict(
++                    type='CrossEntropyLoss',
++                    use_sigmoid=False,
++                    loss_weight=1.0),
++                loss_bbox=dict(
++                    type='SmoothL1Loss', beta=1.0, loss_weight=1.0)),
++            # stage 3 (IoU 0.70): CERHead
++            dict(
++                type='InstanceMoEFCBBoxHead',
++                num_classes=80,
++                in_channels=256,
++                fc_out_channels=1024,
++                roi_feat_size=7,
++                num_experts=2,
++                top_k=1,
++                expert_ratio=4,
++                temperature=0.7,
++                expert_dropout=0.1,
++                use_moe_residual=True,
++                aux_loss_weight=0.001,
++                loss_cls=dict(
++                    type='CrossEntropyLoss',
++                    use_sigmoid=False,
++                    loss_weight=1.0),
++                loss_bbox=dict(
++                    type='SmoothL1Loss', beta=1.0, loss_weight=1.0)),
++        ]),
++    train_cfg=dict(
++        rpn=dict(
++            assigner=dict(
++                type='MaxIoUAssigner',
++                pos_iou_thr=0.7,
++                neg_iou_thr=0.3,
++                min_pos_iou=0.3,
++                match_low_quality=True,
++                ignore_iof_thr=-1),
++            sampler=dict(
++                type='RandomSampler',
++                num=256,
++                pos_fraction=0.5,
++                neg_pos_ub=-1,
++                add_gt_as_proposals=False),
++            allowed_border=0,
++            pos_weight=-1,
++            debug=False),
++        rpn_proposal=dict(
++            nms_pre=2000,
++            max_per_img=2000,
++            nms=dict(type='nms', iou_threshold=0.7),
++            min_bbox_size=0),
++        rcnn=[
++            dict(
++                assigner=dict(
++                    type='MaxIoUAssigner',
++                    pos_iou_thr=0.5,
++                    neg_iou_thr=0.5,
++                    min_pos_iou=0.5,
++                    match_low_quality=False,
++                    ignore_iof_thr=-1),
++                sampler=dict(
++                    type='RandomSampler',
++                    num=512,
++                    pos_fraction=0.25,
++                    neg_pos_ub=-1,
++                    add_gt_as_proposals=True),
++                pos_weight=-1,
++                debug=False),
++            dict(
++                assigner=dict(
++                    type='MaxIoUAssigner',
++                    pos_iou_thr=0.6,
++                    neg_iou_thr=0.6,
++                    min_pos_iou=0.6,
++                    match_low_quality=False,
++                    ignore_iof_thr=-1),
++                sampler=dict(
++                    type='RandomSampler',
++                    num=512,
++                    pos_fraction=0.25,
++                    neg_pos_ub=-1,
++                    add_gt_as_proposals=True),
++                pos_weight=-1,
++                debug=False),
++            dict(
++                assigner=dict(
++                    type='MaxIoUAssigner',
++                    pos_iou_thr=0.7,
++                    neg_iou_thr=0.7,
++                    min_pos_iou=0.7,
++                    match_low_quality=False,
++                    ignore_iof_thr=-1),
++                sampler=dict(
++                    type='RandomSampler',
++                    num=512,
++                    pos_fraction=0.25,
++                    neg_pos_ub=-1,
++                    add_gt_as_proposals=True),
++                pos_weight=-1,
++                debug=False),
++        ]),
++    test_cfg=dict(
++        rpn=dict(
++            nms_pre=1000,
++            max_per_img=1000,
++            nms=dict(type='nms', iou_threshold=0.7),
++            min_bbox_size=0),
++        rcnn=dict(
++            score_thr=0.05,
++            nms=dict(type='nms', iou_threshold=0.5),
++            max_per_img=100)))
++
++dataset_type = 'CocoDataset'
++
++train_pipeline = [
++    dict(type='LoadImageFromFile'),
++    dict(type='LoadAnnotations', with_bbox=True),
++    dict(
++        type='RandomResize',
++        scale=(1333, 800),
++        ratio_range=(0.5, 2.0),
++        keep_ratio=True),
++    dict(
++        type='PhotoMetricDistortion',
++        brightness_delta=32,
++        contrast_range=(0.5, 1.5),
++        saturation_range=(0.5, 1.5),
++        hue_delta=18),
++    dict(
++        type='MinIoURandomCrop',
++        min_ious=(0.1, 0.3, 0.5, 0.7, 0.9),
++        min_crop_size=0.3),
++    dict(type='RandomFlip', prob=0.5),
++    dict(type='FilterAnnotations', min_gt_bbox_wh=(0.01, 0.01)),
++    dict(type='Pad', size_divisor=32),
++    dict(type='PackDetInputs'),
++]
++
++test_pipeline = [
++    dict(type='LoadImageFromFile'),
++    dict(type='Resize', scale=(1333, 800), keep_ratio=True),
++    dict(type='LoadAnnotations', with_bbox=True),
++    dict(
++        type='PackDetInputs',
++        meta_keys=('img_id', 'img_path', 'ori_shape', 'img_shape',
++                   'scale_factor')),
++]
++
++train_dataloader = dict(
++    batch_size=10,
++    num_workers=4,
++    persistent_workers=True,
++    sampler=dict(type='DefaultSampler', shuffle=True),
++    batch_sampler=dict(type='AspectRatioBatchSampler'),
++    dataset=dict(
++        type=dataset_type,
++        data_root=data_root,
++        ann_file='annotations/instances_train2017.json',
++        data_prefix=dict(img='train2017/'),
++        filter_cfg=dict(filter_empty_gt=True, min_size=32),
++        pipeline=train_pipeline))
++
++val_dataloader = dict(
++    batch_size=10,
++    num_workers=4,
++    persistent_workers=True,
++    drop_last=False,
++    sampler=dict(type='DefaultSampler', shuffle=False),
++    dataset=dict(
++        type=dataset_type,
++        data_root=data_root,
++        ann_file='annotations/instances_val2017.json',
++        data_prefix=dict(img='val2017/'),
++        test_mode=True,
++        pipeline=test_pipeline))
++
++test_dataloader = val_dataloader
++
++val_evaluator = dict(
++    type='CocoMetric',
++    ann_file=data_root + 'annotations/instances_val2017.json',
++    metric='bbox',
++    format_only=False)
++test_evaluator = val_evaluator
++
++# 4 GPUs x 10 images per GPU (effective batch size 40)
++optim_wrapper = dict(
++    type='AmpOptimWrapper',
++    loss_scale='dynamic',
++    clip_grad=dict(max_norm=20, norm_type=2),
++    optimizer=dict(type='SGD', lr=0.008, momentum=0.9, weight_decay=0.0001),
++    paramwise_cfg=dict(
++        custom_keys=dict(
++            conv_offset=dict(decay_mult=2.0), roi_head=dict(lr_mult=2.0))))
++
++# 500-iteration warm-up, 0.1x decay at epochs 8 and 11
++param_scheduler = [
++    dict(
++        type='LinearLR',
++        start_factor=0.001,
++        by_epoch=False,
++        begin=0,
++        end=500),
++    dict(
++        type='MultiStepLR',
++        begin=0,
++        end=12,
++        by_epoch=True,
++        milestones=[8, 11],
++        gamma=0.1),
++]
++
++train_cfg = dict(type='EpochBasedTrainLoop', max_epochs=12, val_interval=1)
++val_cfg = dict(type='ValLoop')
++test_cfg = dict(type='TestLoop')
++
++custom_hooks = [
++    dict(
++        type='EMAHook',
++        ema_type='ExpMomentumEMA',
++        momentum=0.0002,
++        update_buffers=True,
++        priority=49),
++]
++
++default_hooks = dict(
++    checkpoint=dict(
++        type='CheckpointHook',
++        interval=2,
++        max_keep_ckpts=3,
++        save_best='auto',
++        rule='greater',
++        save_last=True),
++    timer=dict(type='IterTimerHook'),
++    logger=dict(type='LoggerHook', interval=50),
++    param_scheduler=dict(type='ParamSchedulerHook'),
++    sampler_seed=dict(type='DistSamplerSeedHook'),
++    visualization=dict(type='DetVisualizationHook'),
++)
++
++randomness = dict(seed=0, deterministic=False)
++auto_scale_lr = dict(base_batch_size=16, enable=False)
+diff --git a/configs/aligndet/apan_r50_coco_parallel.py b/configs/aligndet/apan_r50_coco_parallel.py
+new file mode 100644
+index 0000000..71d76fd
+--- /dev/null
++++ b/configs/aligndet/apan_r50_coco_parallel.py
+@@ -0,0 +1,53 @@
++# APAN neck comparison: parallel SE-CA fusion.
++#
++# Variant of the main recipe used for the APAN ablation (Table 7): plain
++# ResNet-50 backbone, no CERHead, no DCNv2, so that the effect of the neck
++# attention design is isolated.
++#
++# The absolute numbers in Table 7 come from runs with this recipe; they are
++# expected to be reproduced only approximately, since the original ablation
++# runs were trained on a different GPU count / batch-size setting.
++_base_ = ['./aligndet_r50_dcn_coco.py']
++
++model = dict(
++    backbone=dict(dcn=None, stage_with_dcn=(False, False, False, False)),
++    neck=dict(attention_type='SE_CA_Parallel', se_ca_fusion_type='add'),
++    roi_head=dict(
++        bbox_head=[
++            dict(
++                type='Shared2FCBBoxHead',
++                num_classes=80,
++                in_channels=256,
++                fc_out_channels=1024,
++                roi_feat_size=7,
++                loss_cls=dict(
++                    type='CrossEntropyLoss',
++                    use_sigmoid=False,
++                    loss_weight=1.0),
++                loss_bbox=dict(
++                    type='SmoothL1Loss', beta=1.0, loss_weight=1.0)),
++            dict(
++                type='Shared2FCBBoxHead',
++                num_classes=80,
++                in_channels=256,
++                fc_out_channels=1024,
++                roi_feat_size=7,
++                loss_cls=dict(
++                    type='CrossEntropyLoss',
++                    use_sigmoid=False,
++                    loss_weight=1.0),
++                loss_bbox=dict(
++                    type='SmoothL1Loss', beta=1.0, loss_weight=1.0)),
++            dict(
++                type='Shared2FCBBoxHead',
++                num_classes=80,
++                in_channels=256,
++                fc_out_channels=1024,
++                roi_feat_size=7,
++                loss_cls=dict(
++                    type='CrossEntropyLoss',
++                    use_sigmoid=False,
++                    loss_weight=1.0),
++                loss_bbox=dict(
++                    type='SmoothL1Loss', beta=1.0, loss_weight=1.0)),
++        ]))
+diff --git a/mmdet/models/layers/__init__.py b/mmdet/models/layers/__init__.py
+index e3c41f6..d919b3e 100644
+--- a/mmdet/models/layers/__init__.py
++++ b/mmdet/models/layers/__init__.py
+@@ -16,7 +16,8 @@ from .positional_encoding import (LearnedPositionalEncoding,
+                                   SinePositionalEncoding,
+                                   SinePositionalEncoding3D)
+ from .res_layer import ResLayer, SimplifiedBasicBlock
+-from .se_layer import ChannelAttention, DyReLU, SELayer
++from .se_layer import (ChannelAttention, CoordinateAttention, DyReLU,
++                       SE_CA_Parallel, SE_CA_Serial, SELayer)
+ # yapf: disable
+ from .transformer import (MLP, AdaptivePadding, CdnQueryGenerator,
+                           ConditionalAttention,
+@@ -49,6 +50,7 @@ __all__ = [
+     'SELayer', 'ConvUpsample', 'CSPLayer', 'adaptive_avg_pool2d',
+     'AdaptiveAvgPool2d', 'PatchEmbed', 'nchw_to_nlc', 'nlc_to_nchw', 'DyReLU',
+     'ExpMomentumEMA', 'inverse_sigmoid', 'ChannelAttention', 'SiLU', 'MLP',
++    'CoordinateAttention', 'SE_CA_Parallel', 'SE_CA_Serial',
+     'DetrTransformerEncoderLayer', 'DetrTransformerDecoderLayer',
+     'DetrTransformerEncoder', 'DetrTransformerDecoder',
+     'DeformableDetrTransformerEncoder', 'DeformableDetrTransformerDecoder',
+diff --git a/mmdet/models/layers/se_layer.py b/mmdet/models/layers/se_layer.py
+index 5598dab..b2b8703 100644
+--- a/mmdet/models/layers/se_layer.py
++++ b/mmdet/models/layers/se_layer.py
+@@ -63,6 +63,13 @@ class SELayer(BaseModule):
+         out = self.conv2(out)
+         return x * out
+ 
++    def get_attention_weight(self, x: Tensor) -> Tensor:
++        """Return the channel attention map without applying it to ``x``."""
++        out = self.global_avgpool(x)
++        out = self.conv1(out)
++        out = self.conv2(out)
++        return out
++
+ 
+ class DyReLU(BaseModule):
+     """Dynamic ReLU (DyReLU) module.
+@@ -160,3 +167,194 @@ class ChannelAttention(BaseModule):
+         out = self.fc(out)
+         out = self.act(out)
+         return x * out
++
++
++class CoordinateAttention(BaseModule):
++    """Coordinate attention (CA) module.
++
++    Horizontal and vertical positional information is encoded by two 1D
++    pooling operations and fused by a shared 1x1 convolution, so that the
++    spatial attention map keeps coordinate-aware long-range dependencies.
++
++    See `Coordinate Attention for Efficient Mobile Network Design
++    <https://arxiv.org/abs/2103.02907>`_ for details.
++
++    Args:
++        channels (int): The input (and output) channels.
++        ratio (int): Channel reduction ratio of the shared convolution.
++            Defaults to 16.
++        conv_cfg (None or dict): Config dict for convolution layer.
++            Defaults to None, which means using conv2d.
++        act_cfg (dict): Config dict for the activation layer.
++            Defaults to ``dict(type='ReLU')``.
++        init_cfg (dict or list[dict], optional): Initialization config dict.
++            Defaults to None.
++    """
++
++    def __init__(self,
++                 channels: int,
++                 ratio: int = 16,
++                 conv_cfg: OptConfigType = None,
++                 act_cfg: dict = dict(type='ReLU'),
++                 init_cfg: OptMultiConfig = None) -> None:
++        super().__init__(init_cfg=init_cfg)
++        self.channels = channels
++        # Keep at least 8 intermediate channels for very narrow features.
++        self.inter_channels = max(8, channels // ratio)
++
++        self.pool_h = nn.AdaptiveAvgPool2d((None, 1))
++        self.pool_w = nn.AdaptiveAvgPool2d((1, None))
++
++        self.conv_mid = ConvModule(
++            in_channels=channels,
++            out_channels=self.inter_channels,
++            kernel_size=1,
++            stride=1,
++            conv_cfg=conv_cfg,
++            act_cfg=act_cfg)
++        self.conv_h = nn.Conv2d(self.inter_channels, channels, kernel_size=1)
++        self.conv_w = nn.Conv2d(self.inter_channels, channels, kernel_size=1)
++
++    def forward(self, x: Tensor) -> Tensor:
++        """Forward function for CoordinateAttention."""
++        return x * self.get_attention_weight(x)
++
++    def get_attention_weight(self, x: Tensor) -> Tensor:
++        """Return the coordinate attention map without applying it to ``x``."""
++        b, c, h, w = x.shape
++        x_h = self.pool_h(x)  # (B, C, H, 1)
++        x_w = self.pool_w(x).permute(0, 1, 3, 2)  # (B, C, W, 1)
++
++        y = torch.cat([x_h, x_w], dim=2)  # (B, C, H + W, 1)
++        y = self.conv_mid(y.permute(0, 1, 3, 2))  # (B, C', 1, H + W)
++        y = y.permute(0, 1, 3, 2)  # (B, C', H + W, 1)
++
++        h_split, w_split = torch.split(y, [h, w], dim=2)
++        a_h = self.conv_h(h_split).sigmoid()  # (B, C, H, 1)
++        a_w = self.conv_w(w_split).permute(0, 1, 3, 2).sigmoid()  # (B, C, 1, W)
++        return a_h * a_w
++
++
++class SE_CA_Parallel(BaseModule):
++    """Parallel fusion of squeeze-and-excitation and coordinate attention.
++
++    The SE branch produces channel-wise weights and the CA branch produces
++    coordinate-aware spatial weights. Both maps are computed independently from
++    the same input and fused before the residual recalibration
++    ``x + x * fused_weight``.
++
++    Args:
++        channels (int): The input (and output) channels.
++        se_ratio (int): Reduction ratio of the SE branch. Defaults to 16.
++        ca_ratio (int): Reduction ratio of the CA branch. Defaults to 16.
++        fusion_type (str): How the two attention maps are combined. Options
++            are ``'add'``, ``'mul'`` and ``'adaptive'`` (per-sample learnable
++            weights). Defaults to ``'adaptive'``.
++        conv_cfg (None or dict): Config dict for convolution layer.
++            Defaults to None, which means using conv2d.
++        act_cfg (dict or Sequence[dict]): Config dict for the activation
++            layers of the SE branch. Defaults to
++            ``(dict(type='ReLU'), dict(type='Sigmoid'))``.
++        init_cfg (dict or list[dict], optional): Initialization config dict.
++            Defaults to None.
++    """
++
++    def __init__(self,
++                 channels: int,
++                 se_ratio: int = 16,
++                 ca_ratio: int = 16,
++                 fusion_type: str = 'adaptive',
++                 conv_cfg: OptConfigType = None,
++                 act_cfg: MultiConfig = (dict(type='ReLU'),
++                                         dict(type='Sigmoid')),
++                 init_cfg: OptMultiConfig = None) -> None:
++        super().__init__(init_cfg=init_cfg)
++        self.channels = channels
++        self.fusion_type = fusion_type
++
++        self.se_branch = SELayer(
++            channels=channels,
++            ratio=se_ratio,
++            conv_cfg=conv_cfg,
++            act_cfg=act_cfg)
++        self.ca_branch = CoordinateAttention(
++            channels=channels,
++            ratio=ca_ratio,
++            conv_cfg=conv_cfg,
++            act_cfg=dict(type='ReLU'))
++
++        if fusion_type == 'adaptive':
++            self.fusion_conv = nn.Sequential(
++                nn.AdaptiveAvgPool2d(1),
++                nn.Conv2d(channels, 2, 1, bias=True), nn.Softmax(dim=1))
++            nn.init.zeros_(self.fusion_conv[1].bias)
++        elif fusion_type not in ('add', 'mul'):
++            raise ValueError(f'Unsupported fusion type: {fusion_type}')
++
++    def forward(self, x: Tensor) -> Tensor:
++        """Forward function for SE_CA_Parallel."""
++        fused_weight = self.get_fused_weight(x)
++        return x + x * fused_weight
++
++    def get_fused_weight(self, x: Tensor) -> Tensor:
++        """Return the fused attention map without applying it to ``x``."""
++        se_weight = self.se_branch.get_attention_weight(x)  # (B, C, 1, 1)
++        ca_weight = self.ca_branch.get_attention_weight(x)  # (B, C, H, W)
++
++        if self.fusion_type == 'add':
++            return torch.clamp(ca_weight + se_weight, min=0, max=2)
++        if self.fusion_type == 'mul':
++            return ca_weight * se_weight
++
++        fusion_weights = self.fusion_conv(x)  # (B, 2, 1, 1)
++        w_se = fusion_weights[:, 0:1, :, :]
++        w_ca = fusion_weights[:, 1:2, :, :]
++        return torch.clamp(w_ca * ca_weight + w_se * se_weight, min=0, max=2)
++
++
++class SE_CA_Serial(BaseModule):
++    """Serial combination of squeeze-and-excitation and coordinate attention.
++
++    Args:
++        channels (int): The input (and output) channels.
++        se_ratio (int): Reduction ratio of the SE branch. Defaults to 16.
++        ca_ratio (int): Reduction ratio of the CA branch. Defaults to 16.
++        se_first (bool): Whether to apply SE before CA. Defaults to True.
++        conv_cfg (None or dict): Config dict for convolution layer.
++            Defaults to None, which means using conv2d.
++        act_cfg (dict or Sequence[dict]): Config dict for the activation
++            layers of the SE branch. Defaults to
++            ``(dict(type='ReLU'), dict(type='Sigmoid'))``.
++        init_cfg (dict or list[dict], optional): Initialization config dict.
++            Defaults to None.
++    """
++
++    def __init__(self,
++                 channels: int,
++                 se_ratio: int = 16,
++                 ca_ratio: int = 16,
++                 se_first: bool = True,
++                 conv_cfg: OptConfigType = None,
++                 act_cfg: MultiConfig = (dict(type='ReLU'),
++                                         dict(type='Sigmoid')),
++                 init_cfg: OptMultiConfig = None) -> None:
++        super().__init__(init_cfg=init_cfg)
++        self.channels = channels
++        self.se_first = se_first
++
++        self.se_branch = SELayer(
++            channels=channels,
++            ratio=se_ratio,
++            conv_cfg=conv_cfg,
++            act_cfg=act_cfg)
++        self.ca_branch = CoordinateAttention(
++            channels=channels,
++            ratio=ca_ratio,
++            conv_cfg=conv_cfg,
++            act_cfg=dict(type='ReLU'))
++
++    def forward(self, x: Tensor) -> Tensor:
++        """Forward function for SE_CA_Serial."""
++        if self.se_first:
++            return self.ca_branch(self.se_branch(x))
++        return self.se_branch(self.ca_branch(x))
+diff --git a/mmdet/models/necks/__init__.py b/mmdet/models/necks/__init__.py
+index 343fbfe..118c7a7 100644
+--- a/mmdet/models/necks/__init__.py
++++ b/mmdet/models/necks/__init__.py
+@@ -13,6 +13,7 @@ from .hrfpn import HRFPN
+ from .nas_fpn import NASFPN
+ from .nasfcos_fpn import NASFCOS_FPN
+ from .pafpn import PAFPN
++from .pafpn_se import PAFPNWithChannelAttention
+ from .rfp import RFP
+ from .ssd_neck import SSDNeck
+ from .ssh import SSH
+@@ -23,5 +24,5 @@ __all__ = [
+     'FPN', 'BFP', 'ChannelMapper', 'HRFPN', 'NASFPN', 'FPN_CARAFE', 'PAFPN',
+     'NASFCOS_FPN', 'RFP', 'YOLOV3Neck', 'FPG', 'DilatedEncoder',
+     'CTResNetNeck', 'SSDNeck', 'YOLOXPAFPN', 'DyHead', 'CSPNeXtPAFPN', 'SSH',
+-    'FPN_DropBlock'
++    'FPN_DropBlock', 'PAFPNWithChannelAttention'
+ ]
+diff --git a/mmdet/models/necks/pafpn_se.py b/mmdet/models/necks/pafpn_se.py
+new file mode 100644
+index 0000000..734d496
+--- /dev/null
++++ b/mmdet/models/necks/pafpn_se.py
+@@ -0,0 +1,199 @@
++# Copyright (c) OpenMMLab. All rights reserved.
++import torch.nn as nn
++import torch.nn.functional as F
++
++from mmdet.models.layers import (ChannelAttention, SE_CA_Parallel,
++                                 SE_CA_Serial, SELayer)
++from mmdet.registry import MODELS
++from .pafpn import PAFPN
++
++
++@MODELS.register_module()
++class PAFPNWithChannelAttention(PAFPN):
++    """PAFPN with an attention module after every fusion node (APAN).
++
++    An attention module is inserted after each top-down fusion and/or after
++    each bottom-up fusion of the PA-FPN. Depending on ``attention_type`` the
++    module is a plain SE layer, a channel attention layer, or the serial /
++    parallel SE-CA combinations described in the paper.
++
++    Args:
++        in_channels (list[int]): Number of input channels per scale.
++        out_channels (int): Number of output channels (used at each scale).
++        num_outs (int): Number of output scales.
++        start_level (int): Index of the start input backbone level.
++            Defaults to 0.
++        end_level (int): Index of the end input backbone level (exclusive).
++            Defaults to -1.
++        add_extra_convs (bool | str): Whether to add conv layers on top of the
++            original feature maps. Defaults to False.
++        relu_before_extra_convs (bool): Whether to apply ReLU before the extra
++            conv. Defaults to False.
++        no_norm_on_lateral (bool): Whether to apply norm on lateral.
++            Defaults to False.
++        conv_cfg (dict, optional): Config dict for convolution layer.
++        norm_cfg (dict, optional): Config dict for normalization layer.
++        act_cfg (dict, optional): Config dict for activation layer.
++        attention_type (str): Attention module applied after fusion. Options
++            are ``'SELayer'``, ``'ChannelAttention'``, ``'SE_CA_Parallel'``
++            and ``'SE_CA_Serial'``. Defaults to ``'SELayer'``.
++        attention_ratio (int): Reduction ratio of the SE branch.
++            Defaults to 16.
++        ca_ratio (int): Reduction ratio of the CA branch. Defaults to 16.
++        se_ca_fusion_type (str): Fusion type of ``SE_CA_Parallel``. Options
++            are ``'add'``, ``'mul'`` and ``'adaptive'``. Defaults to
++            ``'adaptive'``.
++        se_first (bool): Whether ``SE_CA_Serial`` applies SE before CA.
++            Defaults to True.
++        use_attention_after_topdown (bool): Whether to recalibrate after the
++            top-down fusion. Defaults to True.
++        use_attention_after_bottomup (bool): Whether to recalibrate after the
++            bottom-up fusion. Defaults to True.
++        init_cfg (dict or list[dict], optional): Initialization config dict.
++    """
++
++    def __init__(self,
++                 in_channels,
++                 out_channels,
++                 num_outs,
++                 start_level=0,
++                 end_level=-1,
++                 add_extra_convs=False,
++                 relu_before_extra_convs=False,
++                 no_norm_on_lateral=False,
++                 conv_cfg=None,
++                 norm_cfg=None,
++                 act_cfg=None,
++                 attention_type='SELayer',
++                 attention_ratio=16,
++                 ca_ratio=16,
++                 se_ca_fusion_type='adaptive',
++                 se_first=True,
++                 use_attention_after_topdown=True,
++                 use_attention_after_bottomup=True,
++                 init_cfg=dict(
++                     type='Xavier', layer='Conv2d', distribution='uniform')):
++        super().__init__(
++            in_channels=in_channels,
++            out_channels=out_channels,
++            num_outs=num_outs,
++            start_level=start_level,
++            end_level=end_level,
++            add_extra_convs=add_extra_convs,
++            relu_before_extra_convs=relu_before_extra_convs,
++            no_norm_on_lateral=no_norm_on_lateral,
++            conv_cfg=conv_cfg,
++            norm_cfg=norm_cfg,
++            act_cfg=act_cfg,
++            init_cfg=init_cfg)
++
++        self.attention_type = attention_type
++        self.use_attention_after_topdown = use_attention_after_topdown
++        self.use_attention_after_bottomup = use_attention_after_bottomup
++
++        if use_attention_after_topdown:
++            self.topdown_attentions = nn.ModuleList([
++                self._build_attention(attention_type, out_channels,
++                                      attention_ratio, ca_ratio,
++                                      se_ca_fusion_type, se_first, conv_cfg)
++                for _ in range(self.backbone_end_level - self.start_level - 1)
++            ])
++        if use_attention_after_bottomup:
++            self.bottomup_attentions = nn.ModuleList([
++                self._build_attention(attention_type, out_channels,
++                                      attention_ratio, ca_ratio,
++                                      se_ca_fusion_type, se_first, conv_cfg)
++                for _ in range(self.start_level + 1, self.backbone_end_level)
++            ])
++
++    @staticmethod
++    def _build_attention(attention_type, channels, attention_ratio, ca_ratio,
++                         se_ca_fusion_type, se_first, conv_cfg):
++        """Build one attention module for a fusion node."""
++        if attention_type == 'SELayer':
++            return SELayer(
++                channels=channels,
++                ratio=attention_ratio,
++                conv_cfg=conv_cfg,
++                act_cfg=(dict(type='ReLU'), dict(type='Sigmoid')))
++        if attention_type == 'ChannelAttention':
++            return ChannelAttention(channels=channels)
++        if attention_type == 'SE_CA_Parallel':
++            return SE_CA_Parallel(
++                channels=channels,
++                se_ratio=attention_ratio,
++                ca_ratio=ca_ratio,
++                fusion_type=se_ca_fusion_type,
++                conv_cfg=conv_cfg,
++                act_cfg=(dict(type='ReLU'), dict(type='Sigmoid')))
++        if attention_type == 'SE_CA_Serial':
++            return SE_CA_Serial(
++                channels=channels,
++                se_ratio=attention_ratio,
++                ca_ratio=ca_ratio,
++                se_first=se_first,
++                conv_cfg=conv_cfg,
++                act_cfg=(dict(type='ReLU'), dict(type='Sigmoid')))
++        raise ValueError(f'Unsupported attention type: {attention_type}')
++
++    def forward(self, inputs):
++        """Forward function."""
++        assert len(inputs) == len(self.in_channels)
++
++        # build laterals
++        laterals = [
++            lateral_conv(inputs[i + self.start_level])
++            for i, lateral_conv in enumerate(self.lateral_convs)
++        ]
++
++        # build top-down path
++        used_backbone_levels = len(laterals)
++        for i in range(used_backbone_levels - 1, 0, -1):
++            prev_shape = laterals[i - 1].shape[2:]
++            laterals[i - 1] = laterals[i - 1] + F.interpolate(
++                laterals[i], size=prev_shape, mode='nearest')
++            if self.use_attention_after_topdown:
++                laterals[i - 1] = self.topdown_attentions[i - 1](laterals[i - 1])
++
++        # build outputs
++        # part 1: from original levels
++        inter_outs = [
++            self.fpn_convs[i](laterals[i]) for i in range(used_backbone_levels)
++        ]
++
++        # part 2: add bottom-up path
++        for i in range(0, used_backbone_levels - 1):
++            inter_outs[i + 1] = inter_outs[i + 1] + \
++                                self.downsample_convs[i](inter_outs[i])
++            if self.use_attention_after_bottomup:
++                inter_outs[i + 1] = self.bottomup_attentions[i](inter_outs[i + 1])
++
++        outs = [inter_outs[0]]
++        outs.extend([
++            self.pafpn_convs[i - 1](inter_outs[i])
++            for i in range(1, used_backbone_levels)
++        ])
++
++        # part 3: add extra levels
++        if self.num_outs > len(outs):
++            if not self.add_extra_convs:
++                for i in range(self.num_outs - used_backbone_levels):
++                    outs.append(F.max_pool2d(outs[-1], 1, stride=2))
++            else:
++                if self.add_extra_convs == 'on_input':
++                    orig = inputs[self.backbone_end_level - 1]
++                    outs.append(self.fpn_convs[used_backbone_levels](orig))
++                elif self.add_extra_convs == 'on_lateral':
++                    outs.append(
++                        self.fpn_convs[used_backbone_levels](laterals[-1]))
++                elif self.add_extra_convs == 'on_output':
++                    outs.append(
++                        self.fpn_convs[used_backbone_levels](outs[-1]))
++                else:
++                    raise NotImplementedError
++                for i in range(used_backbone_levels + 1, self.num_outs):
++                    if self.relu_before_extra_convs:
++                        outs.append(self.fpn_convs[i](F.relu(outs[-1])))
++                    else:
++                        outs.append(self.fpn_convs[i](outs[-1]))
++        return tuple(outs)
+diff --git a/mmdet/models/roi_heads/bbox_heads/__init__.py b/mmdet/models/roi_heads/bbox_heads/__init__.py
+index d9e742a..814fb0e 100644
+--- a/mmdet/models/roi_heads/bbox_heads/__init__.py
++++ b/mmdet/models/roi_heads/bbox_heads/__init__.py
+@@ -1,7 +1,7 @@
+ # Copyright (c) OpenMMLab. All rights reserved.
+ from .bbox_head import BBoxHead
+-from .convfc_bbox_head import (ConvFCBBoxHead, Shared2FCBBoxHead,
+-                               Shared4Conv1FCBBoxHead)
++from .convfc_bbox_head import (ConvFCBBoxHead, InstanceMoEFCBBoxHead,
++                               Shared2FCBBoxHead, Shared4Conv1FCBBoxHead)
+ from .dii_head import DIIHead
+ from .double_bbox_head import DoubleConvFCBBoxHead
+ from .multi_instance_bbox_head import MultiInstanceBBoxHead
+@@ -11,5 +11,5 @@ from .scnet_bbox_head import SCNetBBoxHead
+ __all__ = [
+     'BBoxHead', 'ConvFCBBoxHead', 'Shared2FCBBoxHead',
+     'Shared4Conv1FCBBoxHead', 'DoubleConvFCBBoxHead', 'SABLHead', 'DIIHead',
+-    'SCNetBBoxHead', 'MultiInstanceBBoxHead'
++    'SCNetBBoxHead', 'MultiInstanceBBoxHead', 'InstanceMoEFCBBoxHead'
+ ]
+diff --git a/mmdet/models/roi_heads/bbox_heads/convfc_bbox_head.py b/mmdet/models/roi_heads/bbox_heads/convfc_bbox_head.py
+index cb6aadd..bcfe969 100644
+--- a/mmdet/models/roi_heads/bbox_heads/convfc_bbox_head.py
++++ b/mmdet/models/roi_heads/bbox_heads/convfc_bbox_head.py
+@@ -1,6 +1,7 @@
+ # Copyright (c) OpenMMLab. All rights reserved.
+ from typing import Optional, Tuple, Union
+ 
++import torch
+ import torch.nn as nn
+ from mmcv.cnn import ConvModule
+ from mmengine.config import ConfigDict
+@@ -247,3 +248,228 @@ class Shared4Conv1FCBBoxHead(ConvFCBBoxHead):
+             fc_out_channels=fc_out_channels,
+             *args,
+             **kwargs)
++
++
++@MODELS.register_module()
++class InstanceMoEFCBBoxHead(Shared2FCBBoxHead):
++    """Instance-aware mixture-of-experts head (CERHead).
++
++    The router is inserted after the shared FC layers and before the
++    classification / regression branches, so that every proposal selects its
++    expert(s) from its own fc7 feature. Sparse top-k selection uses the
++    Gumbel-Softmax trick during training and collapses to a hard top-k
++    selection at inference.
++
++    Args:
++        num_experts (int): Number of experts. Defaults to 2.
++        top_k (int): Number of activated experts per proposal. Defaults to 2.
++        expert_ratio (int): Channel reduction ratio of each expert bottleneck
++            (``fc_out_channels -> fc_out_channels // expert_ratio ->
++            fc_out_channels``). Defaults to 4.
++        temperature (float): Gumbel-Softmax temperature. Defaults to 0.7.
++        aux_loss_weight (float): Weight of the load-balancing auxiliary loss.
++            Defaults to 0.01.
++        expert_dropout (float): Dropout rate inside each expert.
++            Defaults to 0.1.
++        use_moe_residual (bool): Whether to use the residual connection
++            ``x + moe_out``. Defaults to True.
++    """
++
++    def __init__(self,
++                 num_experts: int = 2,
++                 top_k: int = 2,
++                 expert_ratio: int = 4,
++                 temperature: float = 0.7,
++                 aux_loss_weight: float = 0.01,
++                 expert_dropout: float = 0.1,
++                 use_moe_residual: bool = True,
++                 *args,
++                 **kwargs) -> None:
++        super().__init__(*args, **kwargs)
++        assert top_k <= num_experts, 'top_k must be <= num_experts'
++        self.num_experts = num_experts
++        self.top_k = top_k
++        self.expert_ratio = expert_ratio
++        self.temperature = temperature
++        self.aux_loss_weight = aux_loss_weight
++        self.expert_dropout = expert_dropout
++        self.use_moe_residual = use_moe_residual
++
++        # Single linear layer as router: lightweight and less prone to
++        # overfitting on proposal-level features.
++        self.gate = nn.Linear(self.fc_out_channels, num_experts)
++
++        expert_hidden = self.fc_out_channels // expert_ratio
++        self.experts = nn.ModuleList([
++            nn.Sequential(
++                nn.Linear(self.fc_out_channels, expert_hidden),
++                nn.ReLU(inplace=True),
++                nn.Dropout(p=self.expert_dropout),
++                nn.Linear(expert_hidden, self.fc_out_channels))
++            for _ in range(num_experts)
++        ])
++        # Zero-initialise the last layer so that the residual branch starts
++        # from an identity mapping.
++        for expert in self.experts:
++            nn.init.zeros_(expert[-1].weight)
++            nn.init.zeros_(expert[-1].bias)
++
++        self._aux_loss = torch.tensor(0.0)
++
++        # Inference-time switch used for the static-routing ablation:
++        # 'dynamic' | 'fixed_expert0' | 'fixed_expert1' | 'average'
++        self.routing_mode = 'dynamic'
++
++        self._init_gate()
++
++    def _init_gate(self):
++        """Small-variance initialisation to avoid early routing collapse."""
++        nn.init.normal_(self.gate.weight, std=0.01)
++        if self.gate.bias is not None:
++            nn.init.zeros_(self.gate.bias)
++
++    def _compute_routing_weights(self, x: Tensor) -> Tuple[Tensor, Tensor]:
++        """Compute routing weights and the load-balancing auxiliary loss.
++
++        Args:
++            x (Tensor): RoI features of shape (N, fc_out_channels).
++
++        Returns:
++            tuple: routing weights of shape (N, num_experts) and the indices
++            of the selected experts of shape (N, top_k).
++        """
++        gate_logits = self.gate(x)
++        gate_probs = torch.softmax(gate_logits, dim=1)
++
++        if self.training:
++            epsilon = 1e-8
++            gate_logits_clamped = torch.clamp(gate_logits, min=-10, max=10)
++            uniform = torch.clamp(
++                torch.rand_like(gate_logits_clamped),
++                min=epsilon,
++                max=1 - epsilon)
++            gumbel_noise = -torch.log(-torch.log(uniform))
++            logits_with_noise = (gate_logits_clamped + gumbel_noise) / max(
++                self.temperature, 0.1)
++            soft_probs = torch.softmax(logits_with_noise, dim=1)
++
++            _, topk_indices = torch.topk(soft_probs, self.top_k, dim=1)
++            hard_mask = torch.zeros_like(soft_probs).scatter_(
++                1, topk_indices, 1.0)
++            weights = hard_mask - soft_probs.detach() + soft_probs
++            # Normalise so that the output scale does not depend on top_k.
++            weights = weights / (weights.sum(dim=1, keepdim=True) + 1e-8)
++
++            if self.aux_loss_weight > 0:
++                # Mean routing probability keeps a usable gradient even when
++                # the deterministic softmax saturates.
++                f_soft = soft_probs.mean(dim=0)
++                total_aux = self.num_experts * (f_soft * f_soft).sum()
++                self._aux_loss = total_aux * self.aux_loss_weight
++            else:
++                self._aux_loss = torch.tensor(0.0, device=x.device)
++        else:
++            topk_values, topk_indices = torch.topk(
++                gate_probs, self.top_k, dim=1)
++            weights = torch.zeros_like(gate_probs).scatter_(
++                1, topk_indices, topk_values)
++            weights = weights / (weights.sum(dim=1, keepdim=True) + 1e-6)
++            self._aux_loss = torch.tensor(0.0, device=x.device)
++
++        return weights, topk_indices
++
++    def forward(self, x: Tensor) -> tuple:
++        """Forward function with instance-aware expert enhancement."""
++        if self.num_shared_fcs > 0:
++            if self.with_avg_pool:
++                x = self.avg_pool(x)
++            x = x.flatten(1)
++            for fc in self.shared_fcs:
++                x = self.relu(fc(x))  # (N, fc_out_channels)
++
++        weights, topk_indices = self._compute_routing_weights(x)
++
++        # Static-routing ablation at inference time.
++        if not self.training and self.routing_mode != 'dynamic':
++            num = x.size(0)
++            device = x.device
++            if self.routing_mode == 'fixed_expert0':
++                weights = torch.zeros(num, self.num_experts, device=device)
++                weights[:, 0] = 1.0
++                topk_indices = torch.zeros(
++                    num, 1, dtype=torch.long, device=device)
++            elif self.routing_mode == 'fixed_expert1':
++                weights = torch.zeros(num, self.num_experts, device=device)
++                weights[:, 1] = 1.0
++                topk_indices = torch.ones(
++                    num, 1, dtype=torch.long, device=device)
++            elif self.routing_mode == 'average':
++                weights = torch.ones(
++                    num, self.num_experts, device=device) / self.num_experts
++                topk_indices = torch.arange(
++                    self.num_experts, device=device).unsqueeze(0).repeat(num, 1)
++
++        # Only the selected experts are evaluated.
++        expert_cache = {
++            idx.item(): self.experts[idx](x)
++            for idx in torch.unique(topk_indices)
++        }
++
++        moe_out = torch.zeros_like(x)
++        for k in range(topk_indices.size(1)):
++            expert_idx = topk_indices[:, k]
++            expert_w = weights[torch.arange(x.size(0)),
++                               expert_idx].unsqueeze(-1)
++            selected = torch.stack(
++                [expert_cache[idx.item()][i]
++                 for i, idx in enumerate(expert_idx)])
++            moe_out = moe_out + expert_w * selected
++
++        # Keep every expert in the autograd graph so that DDP does not report
++        # unused parameters; the numerical contribution is zero.
++        if self.training:
++            dummy = torch.tensor(0.0, device=x.device)
++            for expert in self.experts:
++                for p in expert.parameters():
++                    dummy = dummy + p.sum() * 0.0
++            moe_out = moe_out + dummy
++
++        x = x + moe_out if self.use_moe_residual else moe_out
++
++        # classification / regression branches
++        x_cls, x_reg = x, x
++        for conv in self.cls_convs:
++            x_cls = conv(x_cls)
++        if x_cls.dim() > 2:
++            if self.with_avg_pool:
++                x_cls = self.avg_pool(x_cls)
++            x_cls = x_cls.flatten(1)
++        for fc in self.cls_fcs:
++            x_cls = self.relu(fc(x_cls))
++
++        for conv in self.reg_convs:
++            x_reg = conv(x_reg)
++        if x_reg.dim() > 2:
++            if self.with_avg_pool:
++                x_reg = self.avg_pool(x_reg)
++            x_reg = x_reg.flatten(1)
++        for fc in self.reg_fcs:
++            x_reg = self.relu(fc(x_reg))
++
++        cls_score = self.fc_cls(x_cls) if self.with_cls else None
++        bbox_pred = self.fc_reg(x_reg) if self.with_reg else None
++        return cls_score, bbox_pred
++
++    def loss(self, cls_score, bbox_pred, rois, labels, label_weights,
++             bbox_targets, bbox_weights, reduction_override=None):
++        """Attach the load-balancing auxiliary loss to the loss dict."""
++        losses = super().loss(cls_score, bbox_pred, rois, labels,
++                              label_weights, bbox_targets, bbox_weights,
++                              reduction_override=reduction_override)
++        if self.training and isinstance(self._aux_loss, torch.Tensor):
++            losses['loss_moe_aux'] = self._aux_loss
++        return losses
++
++    def get_aux_loss(self) -> Tensor:
++        """Return the auxiliary loss for logging."""
++        return self._aux_loss

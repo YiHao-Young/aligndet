@@ -1,0 +1,9 @@
+# Runtime versions used for the reported experiments.
+# MMDetection must be installed from the patched source tree (v3.3.0), see
+# README.md; it is intentionally not listed as a PyPI dependency here.
+torch==2.1.2
+torchvision==0.16.2
+mmengine==0.10.7
+mmcv==2.1.0
+numpy==1.24.4
+pycocotools==2.0.11
